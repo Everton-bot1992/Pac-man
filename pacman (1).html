@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pac-Man</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#000;--fg:#f4efe6;--muted:#7d7d8c;--pac:#ffd21f;--pad:#16161f}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%}
+body{
+  background:var(--bg);color:var(--fg);
+  font-family:"Press Start 2P",ui-monospace,Menlo,Consolas,monospace;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;
+  padding:max(12px,env(safe-area-inset-top,0px)) 12px max(12px,env(safe-area-inset-bottom,0px));
+  user-select:none;-webkit-user-select:none;touch-action:none;
+}
+.hud{width:100%;max-width:504px;display:flex;justify-content:space-between;align-items:flex-end}
+.stat{display:flex;flex-direction:column;gap:8px}
+.lbl{font-size:8px;color:var(--muted);letter-spacing:.08em}
+.val{font-size:14px}
+#lives{display:flex;gap:6px;height:14px;align-items:center}
+.life{width:12px;height:12px;border-radius:50%;background:var(--pac)}
+#stage{position:relative;width:100%;max-width:504px;aspect-ratio:1/1}
+canvas{width:100%;height:100%;display:block;border-radius:6px;background:#000}
+#overlay{
+  position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:16px;padding:20px;text-align:center;background:rgba(0,0,0,.75);border-radius:6px;
+}
+#overlay.hidden{display:none}
+#ot{margin:0;font-size:20px;font-weight:400;color:var(--pac)}
+#op{margin:0;font-size:9px;line-height:1.9;max-width:340px}
+button{
+  font-family:inherit;font-size:10px;background:var(--pac);color:#000;
+  border:0;padding:12px 18px;border-radius:4px;cursor:pointer;
+}
+.joy{position:relative;width:180px;height:180px;border-radius:50%;background:var(--pad);border:2px solid #252535;touch-action:none}
+.knob{position:absolute;left:50%;top:50%;width:76px;height:76px;margin:-38px 0 0 -38px;border-radius:50%;background:var(--pac);box-shadow:0 4px 0 #b38f00;transition:transform .05s linear}
+.joy.active .knob{box-shadow:0 0 0 6px rgba(255,210,31,.25),0 4px 0 #b38f00}
+.hint{margin:0;font-size:8px;color:var(--muted);text-align:center;line-height:1.8}
+@media (hover:hover) and (pointer:fine){.pad{display:none}}
+</style>
+</head>
+<body>
+
+<div class="hud">
+  <div class="stat"><span class="lbl">PONTOS</span><span class="val" id="score">0</span></div>
+  <div class="stat"><span class="lbl">FASE</span><span class="val" id="level">1</span></div>
+  <div class="stat"><span class="lbl">VIDAS</span><div id="lives"></div></div>
+</div>
+
+<div id="stage">
+  <canvas id="c" width="504" height="504"></canvas>
+  <div id="overlay">
+    <h1 id="ot">PAC-MAN</h1>
+    <p id="op"></p>
+    <button id="ob">Jogar</button>
+  </div>
+</div>
+
+<div class="joy" id="joy" aria-label="Joystick">
+  <div class="knob" id="knob"></div>
+</div>
+
+<p class="hint">Setas ou WASD para mover · deslize na tela no celular</p>
+
+<script>
+const W = 21, H = 21, C = 24;
+const DIRS = { up:[0,-1], down:[0,1], left:[-1,0], right:[1,0] };
+const OPP = { up:'down', down:'up', left:'right', right:'left' };
+const GHOST_COLORS = ['#ff3b3b', '#ff9ad5', '#3de0ff', '#ffa54a'];
+const WALL = '#1c2bd9', DOT = '#ffd9c9';
+const PSTART = { x:9, y:15 };
+const GSTART = [{x:9,y:9},{x:11,y:9},{x:9,y:11},{x:11,y:11}];
+const KEYS = {
+  ArrowUp:'up', ArrowDown:'down', ArrowLeft:'left', ArrowRight:'right',
+  w:'up', s:'down', a:'left', d:'right', W:'up', S:'down', A:'left', D:'right'
+};
+
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const $ = id => document.getElementById(id);
+
+let game = null;
+
+/* ---------- labirinto ---------- */
+function makeMaze() {
+  const g = Array.from({length:H}, () => Array(W).fill(1));
+  const stack = [[1,1]];
+  g[1][1] = 0;
+  while (stack.length) {
+    const [x, y] = stack[stack.length - 1];
+    const opts = [[2,0],[-2,0],[0,2],[0,-2]]
+      .map(([dx,dy]) => [x+dx, y+dy, x+dx/2, y+dy/2])
+      .filter(([nx,ny]) => nx > 0 && nx < W-1 && ny > 0 && ny < H-1 && g[ny][nx] === 1);
+    if (!opts.length) { stack.pop(); continue; }
+    const [nx, ny, wx, wy] = opts[(Math.random() * opts.length) | 0];
+    g[wy][wx] = 0; g[ny][nx] = 0;
+    stack.push([nx, ny]);
+  }
+  // abre algumas paredes para criar atalhos e circuitos
+  for (let y = 1; y < H-1; y++) for (let x = 1; x < W-1; x++) {
+    if (g[y][x] === 1 && Math.random() < 0.08 &&
+        ((g[y][x-1] === 0 && g[y][x+1] === 0) || (g[y-1][x] === 0 && g[y+1][x] === 0))) {
+      g[y][x] = 0;
+    }
+  }
+  const tiles = g.map(row => row.map(v => v ? 'W' : '.'));
+  for (const [x, y] of [[1,1],[19,1],[1,19],[19,19]]) tiles[y][x] = 'o';
+  tiles[PSTART.y][PSTART.x] = ' ';
+  GSTART.forEach(s => tiles[s.y][s.x] = ' ');
+  const dots = tiles.flat().filter(t => t === '.' || t === 'o').length;
+  return { tiles, dots };
+}
+
+function loadLevel() {
+  const { tiles, dots } = makeMaze();
+  game.tiles = tiles;
+  game.dotsLeft = dots;
+  resetPositions();
+}
+
+function resetPositions() {
+  game.p = { x:PSTART.x, y:PSTART.y, dir:'left', want:'left' };
+  game.ghosts = GSTART.map((s, i) => ({
+    x:s.x, y:s.y, hx:s.x, hy:s.y, dir:'up', color:GHOST_COLORS[i]
+  }));
+  game.fearUntil = 0;
+  game.combo = 200;
+  game.tick = 0;
+  game.acc = 0;
+}
+
+/* ---------- estado ---------- */
+function newGame() {
+  game = { score:0, lives:3, level:1, status:'ready', now:0, deadAt:0 };
+  loadLevel();
+  hud();
+  showOverlay('PAC-MAN', 'Use as setas, WASD ou deslize na tela. Pressione ENTER para começar', 'Jogar');
+}
+
+function isOpen(x, y) {
+  return x >= 0 && y >= 0 && x < W && y < H && game.tiles[y][x] !== 'W';
+}
+
+function primary() {
+  if (game.status === 'over') newGame();
+  if (game.status === 'ready') { game.status = 'play'; hideOverlay(); }
+}
+
+function setWant(d) {
+  game.p.want = d;
+  if (game.status === 'ready') primary();
+}
+
+function showOverlay(t, p, b) {
+  $('ot').textContent = t;
+  $('op').textContent = p;
+  $('ob').textContent = b;
+  $('overlay').classList.remove('hidden');
+}
+function hideOverlay() { $('overlay').classList.add('hidden'); }
+
+function hud() {
+  $('score').textContent = game.score;
+  $('level').textContent = game.level;
+  const box = $('lives');
+  box.innerHTML = '';
+  for (let i = 0; i < game.lives; i++) {
+    const s = document.createElement('span');
+    s.className = 'life';
+    box.appendChild(s);
+  }
+}
+
+/* ---------- lógica ---------- */
+function step() {
+  const p = game.p;
+  const [wx, wy] = DIRS[p.want];
+  if (isOpen(p.x + wx, p.y + wy)) p.dir = p.want;
+  const [dx, dy] = DIRS[p.dir];
+  if (isOpen(p.x + dx, p.y + dy)) { p.x += dx; p.y += dy; }
+
+  eat();
+  if (game.status !== 'play') return;
+  if (collide()) return;
+
+  for (const g of game.ghosts) {
+    const frightened = game.now < game.fearUntil;
+    if (frightened && game.tick % 2) continue; // fantasmas assustados andam mais devagar
+    moveGhost(g);
+  }
+  game.tick++;
+  collide();
+  hud();
+}
+
+function eat() {
+  const p = game.p;
+  const t = game.tiles[p.y][p.x];
+  if (t === '.') {
+    game.tiles[p.y][p.x] = ' ';
+    game.score += 10;
+    game.dotsLeft--;
+  } else if (t === 'o') {
+    game.tiles[p.y][p.x] = ' ';
+    game.score += 50;
+    game.dotsLeft--;
+    game.fearUntil = game.now + 6000;
+    game.combo = 200;
+  }
+  if (game.dotsLeft === 0) {
+    game.level++;
+    loadLevel();
+    game.status = 'ready';
+    showOverlay('FASE ' + game.level, 'Pressione ENTER ou toque para continuar', 'Continuar');
+  }
+  hud();
+}
+
+function collide() {
+  const p = game.p;
+  for (const g of game.ghosts) {
+    if (g.x === p.x && g.y === p.y) {
+      if (game.now < game.fearUntil) {
+        game.score += game.combo;
+        game.combo *= 2;
+        g.x = g.hx; g.y = g.hy; g.dir = 'up';
+        hud();
+      } else {
+        loseLife();
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function loseLife() {
+  game.lives--;
+  hud();
+  if (game.lives <= 0) {
+    game.status = 'over';
+    showOverlay('FIM DE JOGO', 'Pontuação final: ' + game.score, 'Jogar de novo');
+  } else {
+    game.status = 'dead';
+    game.deadAt = game.now;
+  }
+}
+
+function moveGhost(g) {
+  const frightened = game.now < game.fearUntil;
+  const cands = [];
+  for (const d in DIRS) {
+    if (d === OPP[g.dir]) continue;
+    const nx = g.x + DIRS[d][0], ny = g.y + DIRS[d][1];
+    if (isOpen(nx, ny)) cands.push({ d, nx, ny });
+  }
+  if (!cands.length) {
+    const d = OPP[g.dir];
+    const nx = g.x + DIRS[d][0], ny = g.y + DIRS[d][1];
+    if (isOpen(nx, ny)) cands.push({ d, nx, ny });
+  }
+  if (!cands.length) return;
+
+  let pick;
+  if (frightened || Math.random() < 0.25) {
+    pick = cands[(Math.random() * cands.length) | 0];
+  } else {
+    const dist = c => Math.hypot(c.nx - game.p.x, c.ny - game.p.y);
+    pick = cands.reduce((a, b) => dist(a) <= dist(b) ? a : b);
+  }
+  g.x = pick.nx; g.y = pick.ny; g.dir = pick.d;
+}
+
+/* ---------- desenho ---------- */
+function drawMaze() {
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const t = game.tiles[y][x];
+    const cx = x * C + C / 2, cy = y * C + C / 2;
+    if (t === 'W') {
+      ctx.fillStyle = WALL;
+      ctx.fillRect(x * C + 1, y * C + 1, C - 2, C - 2);
+    } else if (t === '.') {
+      ctx.fillStyle = DOT;
+      ctx.beginPath(); ctx.arc(cx, cy, 2.5, 0, Math.PI * 2); ctx.fill();
+    } else if (t === 'o') {
+      const r = 6 + Math.sin(game.now / 150) * 1.5;
+      ctx.fillStyle = DOT;
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+}
+
+function drawPac(now) {
+  const p = game.p;
+  const px = p.x * C + C / 2, py = p.y * C + C / 2, r = C * 0.45;
+  let mouth;
+  if (game.status === 'dead') {
+    mouth = Math.min(Math.PI, (now - game.deadAt) / 1200 * Math.PI);
+  } else {
+    mouth = 0.2 + 0.2 * Math.abs(Math.sin(now / 90));
+  }
+  const ang = { right:0, down:Math.PI/2, left:Math.PI, up:-Math.PI/2 }[p.dir];
+  ctx.fillStyle = '#ffd21f';
+  ctx.beginPath();
+  ctx.moveTo(px, py);
+  ctx.arc(px, py, r, ang + mouth, ang + Math.PI * 2 - mouth);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawGhost(g, now) {
+  const x = g.x * C + C / 2, y = g.y * C + C / 2, r = C * 0.42;
+  const fearLeft = game.fearUntil - game.now;
+  const frightened = game.now < game.fearUntil;
+  let body = g.color;
+  if (frightened) {
+    body = (fearLeft < 1500 && Math.floor(now / 150) % 2) ? '#ffffff' : '#2338ff';
+  }
+
+  ctx.fillStyle = body;
+  ctx.beginPath();
+  ctx.arc(x, y - 2, r, Math.PI, 0);
+  ctx.lineTo(x + r, y + r);
+  const n = 4, w = (2 * r) / n;
+  for (let i = 0; i < n; i++) {
+    ctx.quadraticCurveTo(x + r - w * (i + 0.5), y + r - 5, x + r - w * (i + 1), y + r);
+  }
+  ctx.closePath();
+  ctx.fill();
+
+  if (frightened) {
+    ctx.fillStyle = '#ffd9c9';
+    ctx.beginPath(); ctx.arc(x - r * 0.35, y - r * 0.15, r * 0.14, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + r * 0.35, y - r * 0.15, r * 0.14, 0, Math.PI * 2); ctx.fill();
+    return;
+  }
+
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(x - r * 0.35, y - r * 0.2, r * 0.28, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(x + r * 0.35, y - r * 0.2, r * 0.28, 0, Math.PI * 2); ctx.fill();
+  const [dx, dy] = DIRS[g.dir];
+  ctx.fillStyle = '#1433c9';
+  ctx.beginPath(); ctx.arc(x - r * 0.35 + dx * r * 0.12, y - r * 0.2 + dy * r * 0.12, r * 0.13, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(x + r * 0.35 + dx * r * 0.12, y - r * 0.2 + dy * r * 0.12, r * 0.13, 0, Math.PI * 2); ctx.fill();
+}
+
+function draw(now) {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  drawMaze();
+  if (game.status !== 'over') {
+    game.ghosts.forEach(g => drawGhost(g, now));
+    drawPac(now);
+  }
+}
+
+/* ---------- laço principal ---------- */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(64, now - last);
+  last = now;
+  game.now = now;
+
+  if (game.status === 'play') {
+    game.acc += dt;
+    const stepMs = Math.max(75, 135 - (game.level - 1) * 12);
+    while (game.acc >= stepMs && game.status === 'play') {
+      game.acc -= stepMs;
+      step();
+    }
+  } else if (game.status === 'dead' && now - game.deadAt > 1400) {
+    resetPositions();
+    game.status = 'play';
+  }
+
+  draw(now);
+  requestAnimationFrame(frame);
+}
+
+/* ---------- entradas ---------- */
+document.addEventListener('keydown', e => {
+  if (KEYS[e.key]) {
+    e.preventDefault();
+    setWant(KEYS[e.key]);
+  } else if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    primary();
+  }
+});
+
+let tx = 0, ty = 0;
+cv.addEventListener('touchstart', e => {
+  tx = e.touches[0].clientX; ty = e.touches[0].clientY;
+}, { passive:true });
+cv.addEventListener('touchend', e => {
+  const t = e.changedTouches[0];
+  const dx = t.clientX - tx, dy = t.clientY - ty;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < 18) { primary(); return; }
+  const d = Math.abs(dx) > Math.abs(dy)
+    ? (dx > 0 ? 'right' : 'left')
+    : (dy > 0 ? 'down' : 'up');
+  setWant(d);
+});
+
+const joy = $('joy'), knob = $('knob');
+const JOY_MAX = 60, JOY_DEAD = 14;
+let joyDown = false, joyCx = 0, joyCy = 0;
+
+function joyMove(e) {
+  const dx = e.clientX - joyCx, dy = e.clientY - joyCy;
+  const d = Math.hypot(dx, dy);
+  const k = Math.min(d, JOY_MAX), a = Math.atan2(dy, dx);
+  knob.style.transform = `translate(${Math.cos(a) * k}px, ${Math.sin(a) * k}px)`;
+  if (d > JOY_DEAD) {
+    setWant(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'));
+  }
+}
+
+function joyEnd() {
+  joyDown = false;
+  joy.classList.remove('active');
+  knob.style.transform = 'translate(0, 0)';
+}
+
+joy.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  joyDown = true;
+  joy.classList.add('active');
+  joy.setPointerCapture(e.pointerId);
+  const r = joy.getBoundingClientRect();
+  joyCx = r.left + r.width / 2;
+  joyCy = r.top + r.height / 2;
+  joyMove(e);
+});
+joy.addEventListener('pointermove', e => { if (joyDown) joyMove(e); });
+joy.addEventListener('pointerup', joyEnd);
+joy.addEventListener('pointercancel', joyEnd);
+
+$('ob').addEventListener('click', primary);
+
+newGame();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
